@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="uz">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Pocket Option Signals — BUY / SELL</title>
+  <meta name="robots" content="noindex">
+  <style>
+    html,body{height:100%;margin:0;font-family:Inter,Arial,Helvetica,sans-serif;background:#0b0f14;color:#fff}
+    .center{height:100%;display:flex;align-items:center;justify-content:center;flex-direction:column}
+    #signal{font-size:96px;font-weight:900;padding:40px 80px;border-radius:12px;box-shadow:0 8px 30px rgba(0,0,0,0.6)}
+    #meta{margin-top:18px;color:#bcd4e6;font-size:14px;opacity:0.95}
+    #small{position:fixed;bottom:10px;left:10px;font-size:12px;color:#99a7b8}
+  </style>
+</head>
+<body>
+  <div class="center">
+    <div id="signal" aria-live="polite">LOADING...</div>
+    <div id="meta">Oxirgi yangilanish: —</div>
+  </div>
+  <div id="small">Har 5 daqiqada yangilanadi • Aktivlar: EUR/USD, GBP/JPY, AUD/CAD, XAU/USD, BTC/USDT</div>
+
+<script>
+/* ===== FINNHUB API KEY: embedded as requested ===== */
+const FINNHUB_API_KEY = "d3rnllhr01qopgh97gc0d3rnllhr01qopgh97gcg";
+
+/* ===== Symbols (Pocket Option common assets) ===== */
+const SYMBOLS = [
+  "OANDA:EUR_USD",
+  "OANDA:GBP_USD",
+  "OANDA:USD_JPY",
+  "OANDA:AUD_USD",
+  "OANDA:GBP_JPY",
+  "OANDA:AUD_CAD",
+  "OANDA:XAU_USD",
+  "BINANCE:BTCUSDT"
+];
+
+/* ===== Utilities: EMA and RSI ===== */
+function ema(values, period) {
+  const k = 2/(period+1);
+  const out = new Array(values.length).fill(null);
+  if (values.length < period) return out;
+  let sum = 0;
+  for (let i=0;i<period;i++) sum += values[i];
+  let prev = sum/period;
+  out[period-1] = prev;
+  for (let i=period;i<values.length;i++){
+    prev = values[i]*k + prev*(1-k);
+    out[i] = prev;
+  }
+  return out;
+}
+function rsi(values, period=14){
+  const out = new Array(values.length).fill(null);
+  if (values.length <= period) return out;
+  let gains=0, losses=0;
+  for (let i=1;i<=period;i++){
+    const d = values[i]-values[i-1];
+    if (d>0) gains+=d; else losses+=Math.abs(d);
+  }
+  let avgG = gains/period, avgL = losses/period;
+  out[period] = avgL===0?100:100-(100/(1+avgG/avgL));
+  for (let i=period+1;i<values.length;i++){
+    const d = values[i]-values[i-1];
+    const g = d>0?d:0, l = d<0?Math.abs(d):0;
+    avgG = (avgG*(period-1)+g)/period;
+    avgL = (avgL*(period-1)+l)/period;
+    out[i] = avgL===0?100:100-(100/(1+avgG/avgL));
+  }
+  return out;
+}
+
+/* ===== Fetch candles from Finnhub ===== */
+async function fetchCandlesFor(symbol, minutes=60) {
+  const to = Math.floor(Date.now()/1000);
+  const from = to - minutes*60;
+  let url = "";
+  if (symbol.startsWith("BINANCE:")) {
+    url = `https://finnhub.io/api/v1/crypto/candle?symbol=${encodeURIComponent(symbol)}&resolution=1&from=${from}&to=${to}&token=${FINNHUB_API_KEY}`;
+  } else {
+    url = `https://finnhub.io/api/v1/forex/candle?symbol=${encodeURIComponent(symbol)}&resolution=1&from=${from}&to=${to}&token=${FINNHUB_API_KEY}`;
+  }
+  try {
+    const res = await fetch(url);
+    const data = await res.json();
+    if (!data || data.s !== 'ok') {
+      return null;
+    }
+    return {
+      t: data.t,
+      c: data.c
+    };
+  } catch (e) {
+    return null;
+  }
+}
+
+/* ===== Compute best symbol and decision ===== */
+async function computeSignal() {
+  const results = [];
+  for (const sym of SYMBOLS) {
+    const candles = await fetchCandlesFor(sym, 60);
+    if (!candles || !candles.c || candles.c.length < 6) continue;
+    const closes = candles.c.map(x => parseFloat(x));
+    const last = closes[closes.length-1];
+    const fiveAgo = closes[Math.max(0, closes.length-6)];
+    const pct = ((last - fiveAgo) / fiveAgo) * 100;
+    const e9 = ema(closes,9);
+    const e50 = ema(closes,50);
+    const r = (function(){ const arr = rsi(closes,14); return arr[arr.length-1]; })();
+    results.push({
+      symbol: sym,
+      pctChange5m: pct,
+      lastPrice: last,
+      ema9: e9[e9.length-1] || null,
+      ema50: e50[e50.length-1] || null,
+      rsi: r || null
+    });
+    await new Promise(res => setTimeout(res, 250));
+  }
+  if (results.length === 0) return null;
+  results.sort((a,b) => Math.abs(b.pctChange5m) - Math.abs(a.pctChange5m));
+  const best = results[0];
+  let decision = null;
+  if (best.ema9 !== null && best.ema50 !== null && best.rsi !== null) {
+    if (best.pctChange5m > 0 && best.ema9 > best.ema50 && best.rsi < 75) decision = "BUY";
+    else if (best.pctChange5m < 0 && best.ema9 < best.ema50 && best.rsi > 25) decision = "SELL";
+    else decision = (best.pctChange5m >= 0) ? "BUY" : "SELL";
+  } else {
+    decision = (best.pctChange5m >= 0) ? "BUY" : "SELL";
+  }
+  return {
+    symbol: best.symbol,
+    decision,
+    pct: best.pctChange5m,
+    price: best.lastPrice,
+    ema9: best.ema9,
+    ema50: best.ema50,
+    rsi: best.rsi
+  };
+}
+
+/* ===== UI update ===== */
+const signalEl = document.getElementById('signal');
+const metaEl = document.getElementById('meta');
+
+function showResult(res) {
+  if (!res) {
+    signalEl.textContent = "—";
+    signalEl.style.background = "#333";
+    signalEl.style.color = "#fff";
+    metaEl.textContent = "Ma'lumot olinmadi — internet yoki API cheklovi bo'lishi mumkin";
+    return;
+  }
+  const buy = res.decision === "BUY";
+  signalEl.textContent = res.decision;
+  signalEl.style.background = buy ? "#0f9d58" : "#b22222";
+  signalEl.style.color = "#fff";
+  metaEl.textContent = `Aktiv: ${res.symbol} • Narx: ${res.price.toFixed(6)} • 5m change: ${res.pct.toFixed(3)}% • Yangilandi: ${new Date().toLocaleString()}`;
+}
+
+/* ===== Run immediately and every 5 minutes ===== */
+let running = false;
+async function runOnce() {
+  if (running) return;
+  running = true;
+  showResult(null);
+  const res = await computeSignal();
+  showResult(res);
+  running = false;
+}
+
+runOnce();
+setInterval(runOnce, 300000);
+</script>
+</body>
+</html>
